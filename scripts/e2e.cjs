@@ -157,7 +157,7 @@ function assert(c, msg) { if (!c) throw new Error('E2E 실패: ' + msg); console
     await shot(page, '05a-round2');
     await koOnce();
     await key('KeyJ');
-    await wait(2500);
+    await wait(4000); // 마지막 K.O. 는 잠깐 느린 화면
     assert(await scene() === 'result', '두 번째 KO → 결과');
     await shot(page, '05-result');
     await key('Enter');
@@ -168,7 +168,7 @@ function assert(c, msg) { if (!c) throw new Error('E2E 실패: ' + msg); console
     assert(await page.evaluate(() => window.__game.scene === 'battle' && window.__game.match.overtime), '시간이 다 되면 연장전 (경기는 계속)');
     await shot(page, '05b-overtime');
     await page.evaluate(() => { const m = window.__game.match; m.lives = [1, 1]; m.fighters[0].hp = 40; m.fighters[1].hp = 60; });
-    await wait(3500);
+    await wait(5000); // 마지막 K.O. 느린 화면 포함
     assert(await scene() === 'result', '연장전에서 쓰러짐 → 결과');
 
     // 훈련장: 내 무기만 고름, 더미는 맨손으로 움직이지 않고 쓰러지지 않음, 시간 제한 없음, 궁극기 무제한

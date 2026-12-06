@@ -2,28 +2,49 @@
 // 간단한 합성 효과음 (WebAudio, 외부 파일 없음). M 키로 음소거.
 // =============================================================================
 
+import { PREFS, VOLUME_STEPS, onPrefs } from '../config/prefs.js';
+
 let ctx = null;
+let buses = null; // { sfx, music } 소리 크기 조절용 (설정 화면)
 export const sfx = { muted: false };
 
-function ac() {
+/** 설정 단계(0~4) → 실제 크기 (귀에 고르게 들리도록 제곱) */
+const level = (step) => (step / VOLUME_STEPS) ** 2;
+function applyVolumes() {
+  if (!buses) return;
+  const t = ctx.currentTime;
+  buses.sfx.gain.setTargetAtTime(sfx.muted ? 0 : level(PREFS.sfx) * 1.2, t, 0.02);
+  buses.music.gain.setTargetAtTime(sfx.muted ? 0 : level(PREFS.music) * 0.55, t, 0.05);
+}
+onPrefs(applyVolumes);
+/** M 키: 음악·효과음 모두 끄기/켜기 */
+export function toggleMute() { sfx.muted = !sfx.muted; applyVolumes(); return sfx.muted; }
+
+/** 공용 오디오 (효과음 · 음악이 같은 AudioContext 를 쓴다). 브라우저가 막으면 null */
+export function audio() {
   if (!ctx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
+    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
     if (!AC) return null;
     ctx = new AC();
+    buses = { sfx: ctx.createGain(), music: ctx.createGain() };
+    buses.sfx.connect(ctx.destination);
+    buses.music.connect(ctx.destination);
+    applyVolumes();
   }
   if (ctx.state === 'suspended') ctx.resume();
-  return ctx;
+  return { ctx, ...buses };
 }
+function ac() { return audio()?.ctx ?? null; }
 
 function tone({ freq = 440, to = freq, dur = 0.1, type = 'square', vol = 0.12, noise = false }) {
-  if (sfx.muted) return;
+  if (sfx.muted || PREFS.sfx === 0) return;
   const a = ac();
   if (!a) return;
   const t = a.currentTime;
   const g = a.createGain();
   g.gain.setValueAtTime(vol, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  g.connect(a.destination);
+  g.connect(buses.sfx);
   if (noise) {
     const buf = a.createBuffer(1, Math.floor(a.sampleRate * dur), a.sampleRate);
     const d = buf.getChannelData(0);
@@ -81,6 +102,10 @@ export function playEvent(type, kind) {
       break;
     case 'tick':
       tone({ freq: 660, dur: 0.06, type: 'square', vol: 0.05 });
+      break;
+    case 'ultReady': // 궁극기 게이지 가득
+      tone({ freq: 784, dur: 0.12, type: 'triangle', vol: 0.08 });
+      tone({ freq: 1175, dur: 0.22, type: 'triangle', vol: 0.07 });
       break;
     case 'fight':
       tone({ freq: 523, to: 1046, dur: 0.25, type: 'square', vol: 0.08 });

@@ -80,6 +80,8 @@ export class Renderer {
     this.hpTrail = [Infinity, Infinity];
     this.cam = null;
     this.hitCount = [{ n: 0, last: -999 }, { n: 0, last: -999 }];
+    this.maxCombo = [0, 0]; // 이번 경기 최고 연속 적중 (결과 화면)
+    this.ultReady = [false, false];
     this.hpTrailDelay = [0, 0];
   }
 
@@ -117,7 +119,8 @@ export class Renderer {
       c.globalAlpha = Math.max(0, Math.min(1, t.alpha));
       c.font = `${t.weight} ${Math.round(t.size * s)}px ${FONT_STACK}`;
       const x = (t.x + 1) * s, y = t.y * s;
-      if (t.shadow) { c.fillStyle = t.shadow; c.fillText(t.str, x + s, y + s); }
+      // 그림자는 반 픽셀 정도만 (한 아트 픽셀이면 글자 획 옆에 붙어 '기'가 '가'처럼 보였음)
+      if (t.shadow) { const o = Math.max(1, Math.round(s * 0.45)); c.fillStyle = t.shadow; c.fillText(t.str, x + o, y + o); }
       c.fillStyle = t.color;
       c.fillText(t.str, x, y);
     }
@@ -170,6 +173,7 @@ export class Renderer {
             const D2 = match?.fighters[e.defender];
             hc.n = frame - hc.last < 45 && D2 && (D2.state === S.HITSTUN || frame - hc.last < 30) ? hc.n + 1 : 1;
             hc.last = frame;
+            this.maxCombo[e.attacker] = Math.max(this.maxCombo[e.attacker], hc.n);
           }
           const big = e.kind === 'heavy' || e.kind === 'plunge' || e.kind === 'ultimate';
           // 베기 자국 + 별 섬광 + 공격 방향으로 튀는 파편 (원형 링은 제거)
@@ -486,8 +490,14 @@ export class Renderer {
       const sw = Math.round((f.stamina / BALANCE.fighter.maxStamina) * 60);
       rect(ctx, left ? X : X - 60, 36, 60, 1, '#30343f');
       rect(ctx, left ? X : X - sw, 36, sw, 1, f.stamina < 22 ? '#8a7a40' : '#c9cdd6');
-      // 궁극기: 마름모 4칸 (25%씩)
+      // 궁극기: 마름모 4칸 (25%씩). 막 가득 찬 순간 캐릭터 위에 알림
       const u = f.ult / BALANCE.fighter.maxUlt;
+      const ready = f.ult >= BALANCE.ultimate.cost;
+      if (ready && !this.ultReady[i] && match.frame > 0 && opts.ultCue !== false) {
+        this.fx.text('궁극기 준비!', AX(f.x), AY(f.y + 160), TEAM[i].ui, 2, 60);
+        playEvent('ultReady');
+      }
+      this.ultReady[i] = ready;
       for (let k = 0; k < 4; k++) {
         const cx = (left ? X + 156 + k * 7 : X - 156 - k * 7);
         const fill = u >= (k + 1) / 4;

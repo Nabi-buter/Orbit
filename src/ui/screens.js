@@ -12,6 +12,9 @@ import { drawWeaponIcon } from '../render/weaponArt.js';
 import { CODE_CHARS, TIME_OPTIONS, buildVersion } from '../net/roomNet.js';
 import { BALANCE } from '../config/balance.js';
 import { getTouchControls, setTouchControls } from './touch.js';
+import { PREFS, setPref, resetPrefs, isDefaultPrefs, VOLUME_STEPS } from '../config/prefs.js';
+import { recordOf, recordText, RECORDS } from '../config/records.js';
+import { playEvent } from '../render/sfx.js';
 import { WEAPONS, WEAPON_ORDER, randomWeapon } from '../config/weapons.js';
 
 /** 무기 선택 목록: 7종 + 무작위 */
@@ -23,7 +26,7 @@ import { reachOf } from '../core/attackDef.js';
 
 const CONFIRM = ['Enter', 'NumpadEnter', 'Space', 'KeyJ'];
 const BACK = ['Escape', 'Backspace'];
-const VERSION = 'v0.11';
+const VERSION = 'v0.12';
 
 function hit(b, x, y) { return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h; }
 
@@ -176,7 +179,8 @@ export class TitleScreen {
     text(ctx, 'ORBIT', 24, 34, UI.paper, { scale: 4, shadow: '#000' });
     text(ctx, 'DUEL', 46, 64, UI.gold, { scale: 4, shadow: '#000' });
     this.menu.draw(ctx);
-    text(ctx, VERSION, PW - 8, PH - 12, '#3f4450', { align: 'right' });
+    text(ctx, VERSION, PW - 8, PH - 12, '#8a909e', { align: 'right', shadow: UI.ink });
+    if (RECORDS.bestCombo >= 3) text(ctx, `최고 콤보 ${RECORDS.bestCombo}`, 34, 160, '#8a909e', { size: 11, shadow: UI.ink });
   }
   onKey(e) { return this.menu.onKey(e); }
   onClick(x, y) { return this.menu.onClick(x, y); }
@@ -327,6 +331,12 @@ export class LoadoutScreen {
       text(ctx, k, 14, y, UI.dim, { size: 11 });
       text(ctx, v, 58, y, UI.paper, { size: 11 });
     });
+    // 이 무기 전적 (AI 대전 · 온라인, 이 기기 기록)
+    if (w && (this.mode === 'pve' || this.mode === 'online')) {
+      const e = recordOf(this.mode, this.weapon);
+      text(ctx, '전적', 14, 151, UI.dim, { size: 11 });
+      text(ctx, e.w + e.l + e.d ? recordText(e) : '기록 없음', 58, 151, e.w + e.l + e.d ? UI.gold : '#5d636f', { size: 11 });
+    }
 
     if (this.mode === 'pve') {
       const dh = this.hover === this.diffRow, ch = this.hover === this.cpuRow;
@@ -418,8 +428,12 @@ export class SettingsScreen {
     this.t = 0;
     this.items = [];
     ACTIONS.forEach((a, row) => this.items.push({ kind: 'key', p: 0, a, row, x: 150, y: 46 + row * 15, w: 110, h: 13 }));
-    this.items.push({ kind: 'touch', x: 312, y: 62, w: 104, h: 14 });
-    this.items.push({ kind: 'reset', x: 312, y: 112, w: 104, h: 16 });
+    // 오른쪽 열: 화면 버튼 · 음악 · 효과음 · 화면 흔들림 · 기본값으로
+    this.items.push({ kind: 'touch', x: 312, y: 50, w: 104, h: 14 });
+    this.items.push({ kind: 'music', x: 312, y: 82, w: 104, h: 14 });
+    this.items.push({ kind: 'sfx', x: 312, y: 100, w: 104, h: 14 });
+    this.items.push({ kind: 'shake', x: 312, y: 118, w: 104, h: 14 });
+    this.items.push({ kind: 'reset', x: 312, y: 140, w: 104, h: 16 });
     this.items.push({ kind: 'back', x: 10, y: 220, w: 60, h: 14 });
     this.focus = 0;
     this.hover = null;
@@ -430,13 +444,24 @@ export class SettingsScreen {
   activate(it) {
     if (it.kind === 'key') { this.capture = { p: it.p, a: it.a }; this.note = null; }
     else if (it.kind === 'touch') setTouchControls(!getTouchControls());
+    else if (it.kind === 'music' || it.kind === 'sfx') this.adjust(it, 1, true);
+    else if (it.kind === 'shake') setPref('shake', !PREFS.shake);
     else if (it.kind === 'reset') {
       resetControls();
+      resetPrefs();
       setTouchControls(true);
       this.say('모든 설정을 기본값으로 되돌렸습니다', UI.gold);
     } else if (it.kind === 'back') this.onBack();
   }
   say(text, color = UI.paper) { this.note = { text, color, until: this.t + 240 }; }
+  /** 소리 크기 한 단계 (wrap: 끝에서 처음으로) — 바꾼 소리를 바로 들려 줌 */
+  adjust(it, d, wrap = false) {
+    let v = PREFS[it.kind] + d;
+    if (wrap) v = (v + VOLUME_STEPS + 1) % (VOLUME_STEPS + 1);
+    v = Math.max(0, Math.min(VOLUME_STEPS, v));
+    setPref(it.kind, v);
+    if (it.kind === 'sfx') playEvent('parry');
+  }
 
   onKey(e) {
     if (this.capture) {
@@ -455,6 +480,7 @@ export class SettingsScreen {
     if (BACK.includes(e.code)) { this.onBack(); return true; }
     if (CONFIRM.includes(e.code)) { this.activate(it); return true; }
     const base = ACTIONS.length; // 키 칸 다음부터 오른쪽 항목
+    if ((it.kind === 'music' || it.kind === 'sfx') && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { this.adjust(it, e.code === 'ArrowRight' ? 1 : -1); return true; }
     if (it.kind === 'key') {
       if (e.code === 'ArrowDown') return move(it.row + 1);
       if (e.code === 'ArrowUp') return move(Math.max(0, it.row - 1));
@@ -496,17 +522,29 @@ export class SettingsScreen {
     }
     // 오른쪽: 화면 버튼 · 되돌리기
     const touch = this.items.find((i) => i.kind === 'touch');
-    text(ctx, '화면 버튼 (터치 화면)', 312, 46, UI.dim, { size: 11 });
+    text(ctx, '화면 버튼 (터치 화면)', 312, 36, UI.dim, { size: 11 });
     const tOn = getTouchControls();
     rect(ctx, touch.x, touch.y, touch.w, touch.h, focused === touch || this.hover === touch ? '#323745' : '#20242d');
     text(ctx, tOn ? '켜짐' : '꺼짐', touch.x + 8, touch.y + 1, tOn ? UI.gold : UI.dim, { size: 11 });
     text(ctx, '바꾸기', touch.x + touch.w - 8, touch.y + 1, UI.dim, { size: 11, align: 'right' });
+    // 소리 · 화면 흔들림
+    text(ctx, '소리 · 화면', 312, 70, UI.dim, { size: 11 });
+    for (const it of this.items.filter((i) => i.kind === 'music' || i.kind === 'sfx' || i.kind === 'shake')) {
+      const on = focused === it || this.hover === it;
+      rect(ctx, it.x, it.y, it.w, it.h, on ? '#323745' : '#20242d');
+      text(ctx, { music: '음악', sfx: '효과음', shake: '화면 흔들림' }[it.kind], it.x + 6, it.y + 1, UI.paper, { size: 11 });
+      if (it.kind === 'shake') { text(ctx, PREFS.shake ? '켜짐' : '꺼짐', it.x + it.w - 6, it.y + 1, PREFS.shake ? UI.gold : UI.dim, { size: 11, align: 'right' }); continue; }
+      // 소리 크기: 칸 4개 (0 = 끔)
+      const v = PREFS[it.kind];
+      if (v === 0) text(ctx, '끔', it.x + it.w - 6, it.y + 1, UI.dim, { size: 11, align: 'right' });
+      else for (let k = 0; k < VOLUME_STEPS; k++) rect(ctx, it.x + it.w - 34 + k * 7, it.y + 9 - k * 2, 5, 3 + k * 2, k < v ? UI.gold : '#3a3f4b');
+    }
     const reset = this.items.find((i) => i.kind === 'reset');
     const resetOn = focused === reset || this.hover === reset;
     rect(ctx, reset.x, reset.y, reset.w, reset.h, resetOn ? '#3a3220' : '#20242d');
     rect(ctx, reset.x, reset.y + reset.h - 1, reset.w, 1, resetOn ? UI.gold : '#2c303b');
     text(ctx, '기본값으로 되돌리기', reset.x + reset.w / 2, reset.y + 2, resetOn ? UI.gold : UI.paper, { size: 11, align: 'center' });
-    text(ctx, isDefaultControls() && tOn ? '지금 기본값입니다' : '바뀐 설정이 있습니다', 312, 134, '#5d636f', { size: 11 });
+    text(ctx, isDefaultControls() && tOn && isDefaultPrefs() ? '지금 기본값입니다' : '바뀐 설정이 있습니다', 312, 160, '#5d636f', { size: 11 });
     // 안내
     const help = this.capture ? '새 키를 누르세요 · ESC 취소 (이미 쓰는 키면 서로 바뀝니다)' : '칸을 누르거나 방향키로 고른 뒤 ENTER, 그다음 새 키를 누르세요';
     text(ctx, help, 20, 172, this.capture ? UI.gold : '#5d636f', { size: 11 });
@@ -529,7 +567,9 @@ export class MenuOverlay {
     const korean = /[^\x00-\x7f]/.test(o.title);
     this.titleH = korean ? 22 : 30;
     const linesH = (o.lines?.length ?? 0) * 12 + (o.subtitle ? 14 : 0);
-    this.box = { w: 176, h: 20 + this.titleH + linesH + o.items.length * 15 + 10 };
+    // 폭: 가장 긴 줄에 맞춤 (전적 · 기록 줄이 길어도 상자 밖으로 나가지 않게)
+    const wide = Math.max(0, ...(o.lines ?? []).map(([t]) => textW(t, { size: 11 })), o.subtitle ? textW(o.subtitle, { size: 11 }) : 0);
+    this.box = { w: Math.min(PW - 16, Math.max(176, Math.ceil(wide) + 24)), h: 20 + this.titleH + linesH + o.items.length * 15 + 10 };
     this.box.x = Math.round((PW - this.box.w) / 2);
     this.box.y = Math.round((PH - this.box.h) / 2) - 6;
     const top = this.box.y + 14 + this.titleH + linesH + 4;

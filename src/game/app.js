@@ -12,7 +12,10 @@ import { STYLE_LABEL, PATTERN_LABEL } from '../ai/predictor.js';
 import { Keyboard } from '../input/keyboard.js';
 import { Renderer, hitstopFor, UI, TEAM } from '../render/renderer.js';
 import { pickBackground } from '../render/backgrounds.js';
-import { sfx, playEvent } from '../render/sfx.js';
+import { playEvent, toggleMute, audio } from '../render/sfx.js';
+import { music } from '../render/music.js';
+import { PREFS, onPrefs } from '../config/prefs.js';
+import { addResult, recordText } from '../config/records.js';
 import { NetClient } from '../net/client.js';
 import { isTouchDevice } from '../ui/touch.js';
 import { RoomNet, openRoom } from '../net/roomNet.js';
@@ -43,6 +46,12 @@ export class App {
     this.last = performance.now();
 
     window.addEventListener('keydown', (e) => this.onKey(e));
+    // 브라우저는 첫 입력 전에는 소리를 막는다 → 첫 키·터치 때 소리를 열고 지금 장면의 음악 시작
+    const unlock = () => { if (audio()) { music.play(this.musicTheme ?? 'menu'); window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); } };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    // 화면 흔들림 설정
+    onPrefs((p) => { this.renderer.fx.shakeEnabled = p.shake; });
     // pointerdown: 마우스와 터치 탭 모두 (메뉴는 탭으로 조작)
     canvas.addEventListener('pointerdown', (e) => {
       canvas.focus();
@@ -58,7 +67,16 @@ export class App {
   }
 
   // --- 화면 전환 -------------------------------------------------------------
+  /** 장면 음악 (소리가 열리기 전이면 기억만 했다가 첫 입력 때 시작) */
+  playMusic(id) {
+    this.musicTheme = id;
+    music.duck(false);
+    music.setIntense(false);
+    if (audio()?.ctx.state === 'running') music.play(id);
+  }
+
   toTitle() {
+    this.playMusic('menu');
     this.scene = 'title';
     this.match = null;
     this.screen = new TitleScreen({
@@ -70,17 +88,20 @@ export class App {
   }
 
   toSettings() {
+    this.playMusic('menu');
     this.scene = 'settings';
     this.screen = new SettingsScreen({ onBack: () => this.toTitle() });
   }
 
   toHelp() {
+    this.playMusic('menu');
     this.scene = 'help';
     this.screen = new HelpScreen({ onBack: () => this.toTitle() });
   }
 
   /** 플레이: 가운데 캐릭터 + 하단 무기 1열 */
   toLoadout(o = {}) {
+    this.playMusic('menu');
     this.scene = 'loadout';
     this.match = null;
     this.screen = new LoadoutScreen({
@@ -119,9 +140,12 @@ export class App {
     if (this.mode === 'training') this.match.fighters[1].unarmed = true;
     this.ai = this.mode === 'pve' ? new AIController(this.difficulty) : null;
     this.renderer.reset();
+    this.slowmo = 0;
     // 배경: 경기마다 무작위 (라운드는 같은 경기라 그대로). 온라인은 방 코드·경기 번호로 정해 두 사람이 같은 장소
     const online = this.mode === 'online' && this.lockstep;
-    this.renderer.setStage(pickBackground(online ? this.lockstep.matchId * 31 + [...(this.netState?.code ?? '')].reduce((h, c) => h * 7 + c.charCodeAt(0), 0) : null));
+    const stageId = pickBackground(online ? this.lockstep.matchId * 31 + [...(this.netState?.code ?? '')].reduce((h, c) => h * 7 + c.charCodeAt(0), 0) : null);
+    this.renderer.setStage(stageId);
+    this.playMusic(stageId); // 경기장마다 다른 곡
     this.hitstop = 0;
     this.intro = INTRO_FRAMES;
     this.acc = 0;
@@ -131,6 +155,7 @@ export class App {
   pause() {
     if (this.scene !== 'battle' || this.match.over) return;
     this.paused = true;
+    music.duck(true);
     this.screen = new MenuOverlay({
       title: 'PAUSE',
       items: [['계속하기', () => this.resume(), true], ['재시작', () => this.startMatch()], ['무기 선택', () => this.toLoadout()], ['메인 화면', () => this.toTitle()]],
@@ -140,6 +165,7 @@ export class App {
 
   resume() {
     this.paused = false;
+    music.duck(false);
     this.screen = null;
     this.last = performance.now();
     this.acc = 0;
@@ -147,6 +173,8 @@ export class App {
 
   toResult(net = {}) {
     this.scene = 'result';
+    music.duck(true);
+    music.setIntense(false);
     const m = this.match;
     const names = this.playerNames();
     const online = this.mode === 'online';
@@ -170,10 +198,18 @@ export class App {
       color = m.winner === mine ? UI.gold : UI.red;
     } else { title = `P${m.winner + 1} WIN!`; color = TEAM[m.winner].ui; }
     const reason = m.endReason === 'ko' ? (m.round > 1 ? `${m.round}라운드 끝에 K.O.` : 'K.O.') : '시간 종료';
-    // 기록은 짧게: 무기 · 적중 · 완벽패링
+    // 기록: 무기 · 최고 콤보 · 준 피해 · 완벽패링
+    const combos = this.renderer.maxCombo ?? [0, 0];
     const lines = m.fighters.map((f, i) => [
-      `${WEAPONS[this.weapons[i]].name}  적중 ${f.stats.hitsLanded}  완벽패링 ${f.stats.perfects}`, TEAM[i].ui,
+      `${WEAPONS[this.weapons[i]].name}  콤보 ${combos[i]} · 피해 ${Math.round(f.stats.damageDealt)} · 완벽패링 ${f.stats.perfects}`, TEAM[i].ui,
     ]);
+    // 전적 저장 (AI 대전 · 온라인): 내 무기 기준
+    if (this.mode === 'pve' || online) {
+      const mine = online ? this.slot : 0;
+      const res = m.winner === 'draw' ? 'd' : m.winner === mine ? 'w' : 'l';
+      const { entry, newBest } = addResult(online ? 'online' : 'pve', this.weapons[mine], res, combos[mine]);
+      lines.push([`${WEAPONS[this.weapons[mine]].name} ${online ? '온라인' : 'AI 대전'} 전적 ${recordText(entry)}${newBest ? ` · 최고 콤보 ${combos[mine]} 갱신!` : ''}`, newBest ? UI.gold : UI.dim]);
+    }
     const items = online
       ? [['로비로 (재대결)', () => this.toOnline(), true], ['나가기', () => this.leaveOnline()]]
       : [['다시 대전', () => this.startMatch(), true], ['무기 선택', () => this.toLoadout()], ['메인 화면', () => this.toTitle()]];
@@ -200,6 +236,7 @@ export class App {
 
   // --- 온라인 대전 ------------------------------------------------------------
   async toOnline() {
+    this.playMusic('menu');
     this.scene = 'online';
     this.mode = 'online';
     this.match = null;
@@ -339,7 +376,7 @@ export class App {
     if (e.repeat) return;
     // 설정에서 새 키를 기다리는 중이면 어떤 키든 그 화면이 받는다
     if (this.screen?.capturing) { this.screen.onKey(e); e.preventDefault(); return; }
-    if (e.code === 'KeyM' && !(this.screen instanceof OnlineScreen)) { sfx.muted = !sfx.muted; return; }
+    if (e.code === 'KeyM' && !(this.screen instanceof OnlineScreen)) { toggleMute(); return; }
     if (this.scene === 'battle') {
       if (e.code === 'Escape' || e.code === 'KeyP') {
         e.preventDefault();
@@ -359,7 +396,8 @@ export class App {
     const dt = Math.min(250, now - this.last);
     this.last = now;
     if (this.scene === 'battle' && !this.paused && !(typeof document !== 'undefined' && document.hidden)) {
-      this.acc += dt;
+      // 승부를 가르는 마지막 K.O.: 잠깐 느리게 (온라인은 두 화면의 진행을 맞춰야 해서 제외)
+      this.acc += this.slowmo > 0 && this.mode !== 'online' ? dt * 0.35 : dt;
       while (this.acc >= STEP) {
         this.tick();
         this.acc -= STEP;
@@ -375,6 +413,7 @@ export class App {
         frozen: this.paused || this.hitstop > 0,
         intro: this.introText(),
         net: this.mode === 'online' && this.scene === 'battle' ? this.netInfo() : null,
+        ultCue: this.mode !== 'training', // 훈련장은 궁극기가 늘 가득이라 알림 끔
         note: this.mode === 'training' && this.scene === 'battle' ? (isTouchDevice() ? '훈련장' : '훈련장 · F2 판정 보기') : null,
         ai: this.ai ? this.aiInfo() : null,
       });
@@ -446,6 +485,13 @@ export class App {
     this.lockstep?.afterStep(m);
     this.renderer.pushEvents(events, m);
     if (m.roundIntro === 28) playEvent('fight');
+    // 연장전엔 음악이 빨라지고, 다음 라운드가 되면 돌아온다
+    for (const e of events) {
+      if (e.type === 'overtime') music.setIntense(true);
+      else if (e.type === 'round') music.setIntense(false);
+      else if (e.type === 'ko' && m.lives[e.defender] <= 1) this.slowmo = 40; // 마지막 목숨 → 느린 화면 (약 1.3초 더)
+    }
+    if (this.slowmo > 0) this.slowmo--;
     this.hitstop = hitstopFor(events);
     if (m.over) this.toResult();
   }
